@@ -1,1 +1,232 @@
+import re
+import math
+from collections import Counter
 
+CYR2LAT = {
+    'а':'a','б':'b','в':'v','г':'h','ґ':'g','д':'d','е':'e','є':'ie','ж':'zh','з':'z',
+    'и':'y','і':'i','ї':'i','й':'i','к':'k','л':'l','м':'m','н':'n','о':'o','п':'p',
+    'р':'r','с':'s','т':'t','у':'u','ф':'f','х':'kh','ц':'ts','ч':'ch','ш':'sh','щ':'shch',
+    'ь':'','’':'','ю':'iu','я':'ia','А':'A','Б':'B','В':'V','Г':'H','Ґ':'G','Д':'D','Е':'E',
+    'Є':'Ye','Ж':'Zh','З':'Z','И':'Y','І':'I','Ї':'Yi','Й':'Y','К':'K','Л':'L','М':'M',
+    'Н':'N','О':'O','П':'P','Р':'R','С':'S','Т':'T','У':'U','Ф':'F','Х':'Kh','Ц':'Ts',
+    'Ч':'Ch','Ш':'Sh','Щ':'Shch','Ь':'','’':'','Ю':'Yu','Я':'Ya'
+}
+def transliterate(s):
+    return ''.join(CYR2LAT.get(ch, ch) for ch in s)
+
+LEET_MAP = {
+    ord('0'): 'o',
+    ord('1'): 'i',
+    ord('3'): 'e',
+    ord('4'): 'a',
+    ord('5'): 's',
+    ord('$'): 's',
+    ord('7'): 't',
+    ord('@'): 'a',
+    ord('8'): 'b',
+    ord('2'): 'z'
+}
+def leet_normalize(s):
+    return s.translate(LEET_MAP)
+
+def charset_size(pw):
+    size = 0
+    if re.search(r'[a-z]', pw): size += 26
+    if re.search(r'[A-Z]', pw): size += 26
+    if re.search(r'\d', pw): size += 10
+    if re.search(r'[^A-Za-z0-9]', pw): size += 32
+    return size
+
+COMMON_WORDS = {
+    'password','passwd','qwerty','123456','admin','user','welcome','letmein',
+    'ivan','oleg','sergey','ann','maria','petro','qwertyuiop','football','iloveyou'
+}
+
+def check_personal_in_password(pw, personal):
+    matches = []
+    lower = pw.lower()
+    variants = []
+    if personal.get('name'):
+        name = personal['name'].strip()
+        name_l = name.lower()
+        name_lat = transliterate(name).lower()
+        variants.extend([name_l, name_lat])
+        if len(name_l) > 0:
+            variants.append(name_l[0])
+    if personal.get('surname'):
+        s = personal['surname'].strip()
+        variants.extend([s.lower(), transliterate(s).lower()])
+        if len(s) > 0: variants.append(s.lower()[0])
+    if personal.get('dob'):
+        dob = personal['dob'].strip()
+        digits = re.sub(r'\D','', dob)
+        parts = re.split(r'\D+', dob)
+        parts = [p for p in parts if p]
+        year = parts[-1] if parts else None
+        if digits:
+            variants.append(digits)
+        if year:
+            variants.append(year)
+            if len(year) >= 2:
+                variants.append(year[-2:])
+        if len(parts) >= 2:
+            day, month = parts[0], parts[1]
+            variants.append(day)
+            variants.append(month)
+        variants.append(re.sub(r'\D','', dob))
+    if personal.get('email'):
+        email = personal['email'].lower()
+        local = email.split('@')[0] if '@' in email else email
+        variants.append(local)
+    if personal.get('phone'):
+        phone = re.sub(r'\D','', personal['phone'])
+        variants.append(phone)
+        if len(phone) >= 4:
+            variants.append(phone[-4:])
+    variants = [v for v in dict.fromkeys([v for v in variants if v])]
+    for v in variants:
+        if v in lower:
+            i = lower.find(v)
+            matches.append(('direct', v, i, i+len(v)))
+        ln_pw = leet_normalize(lower)
+        ln_v = leet_normalize(v)
+        if ln_v in ln_pw and ln_v != v:
+            i = ln_pw.find(ln_v)
+            matches.append(('leet', v, i, i+len(v)))
+        rv = v[::-1]
+        if rv in lower:
+            i = lower.find(rv)
+            matches.append(('reversed', v, i, i+len(rv)))
+    return matches
+
+def check_dictionary_words(pw):
+    lower = re.sub(r'[^a-z0-9]','', pw.lower())
+    found = []
+    for w in COMMON_WORDS:
+        if w in lower:
+            found.append(w)
+    return found
+
+def estimate_entropy(pw):
+    s = charset_size(pw)
+    if s <= 0: return 0.0
+    entropy = len(pw) * math.log2(s)
+    return entropy
+
+def analyze_password(pw, personal):
+    report = {}
+    report['password'] = pw
+    report['length'] = len(pw)
+    report['charset_size'] = charset_size(pw)
+    report['entropy_bits'] = round(estimate_entropy(pw), 2)
+    variety = 0
+    variety += 1 if re.search(r'[a-z]', pw) else 0
+    variety += 1 if re.search(r'[A-Z]', pw) else 0
+    variety += 1 if re.search(r'\d', pw) else 0
+    variety += 1 if re.search(r'[^A-Za-z0-9]', pw) else 0
+    report['variety_components'] = variety
+
+    pd_matches = check_personal_in_password(pw, personal)
+    report['personal_matches'] = pd_matches
+
+    dict_found = check_dictionary_words(pw)
+    report['dictionary_matches'] = dict_found
+
+    report['all_digits'] = bool(re.fullmatch(r'\d+', pw))
+    report['sequential'] = bool(re.search(r'(0123|1234|2345|3456|4567|5678|6789|abcd|qwer)', pw.lower()))
+    report['repeats'] = any(count>3 for _,count in Counter(pw).items())
+
+    score = 0
+    if report['length'] >= 12:
+        score += 4
+    elif report['length'] >= 8:
+        score += 2
+    elif report['length'] >= 6:
+        score += 1
+    score += report['variety_components']
+    if report['entropy_bits'] >= 60:
+        score += 2
+    elif report['entropy_bits'] >= 40:
+        score += 1
+    penalties = 0
+    if pd_matches:
+        penalties += 4
+    if dict_found:
+        penalties += 2
+    if report['all_digits']:
+        penalties += 2
+    if report['sequential']:
+        penalties += 1
+    if report['repeats']:
+        penalties += 1
+    raw = score - penalties
+    raw = max(0, raw)
+    final = min(10, raw)
+    final = max(1, final)
+    report['score'] = final
+
+    recs = []
+    if pd_matches:
+        recs.append("У паролі виявлено особисті дані (ім'я, рік народження чи інші). Уникайте цього.")
+    if report['length'] < 12:
+        recs.append("Збільшіть довжину пароля до щонайменше 12 символів.")
+    if report['variety_components'] < 3:
+        recs.append("Додайте великі літери, цифри та спеціальні символи для підвищення різноманітності.")
+    if dict_found:
+        recs.append("Не використовуйте словникові слова або популярні фрази.")
+    if report['all_digits'] or report['sequential'] or report['repeats']:
+        recs.append("Уникайте послідовностей цифр/літер і повторів.")
+    if report['entropy_bits'] < 50 and report['length'] >= 12:
+        recs.append("Розгляньте використання фрази-пароля (кілька слів) або випадкової послідовності символів.")
+    suggestion = "Наприклад: «" + generate_example_strong(pw, personal={'name':personal.get('name')}) + "»"
+    recs.append(suggestion)
+    report['recommendations'] = recs
+    return report
+
+def generate_example_strong(pw, personal=None):
+    words = ['storm','maple','copper','hidden','violet','anchor','lumen','north']
+    h = sum(ord(ch) for ch in pw) % len(words)
+    w1 = words[h]
+    w2 = words[(h+3) % len(words)]
+    s = '@#'
+    digits = str((sum(ord(ch) for ch in pw) * 7) % 10000).zfill(4)
+    example = f"{w1}-{w2}{s}{digits}"
+    return example
+
+def pretty_print_report(rep):
+    print("=== АНАЛІЗ ПАРОЛЯ ===")
+    print(f"Пароль: {rep['password']}")
+    print(f"Довжина: {rep['length']}, Оцінка ентропії: {rep['entropy_bits']} біт, Різноманітність (0..4): {rep['variety_components']}")
+    print(f"Оцінка безпеки (1..10): {rep['score']}")
+    print()
+    if rep['personal_matches']:
+        print("Знайдено елементи персональних даних у паролі:")
+        for m in rep['personal_matches']:
+            print(f" - Тип: {m[0]}, Значення: '{m[1]}', позиція: {m[2]}..{m[3]}")
+    else:
+        print("Персональні дані у паролі не виявлено.")
+    if rep['dictionary_matches']:
+        print("Словникові збіги:", ", ".join(rep['dictionary_matches']))
+    print()
+    print("Інші знахідки:")
+    print(f" - Всі цифри: {rep['all_digits']}")
+    print(f" - Послідовність: {rep['sequential']}")
+    print(f" - Повтори: {rep['repeats']}")
+    print()
+    print("Рекомендації для підвищення безпеки:")
+    for r in rep['recommendations']:
+        print(" -", r)
+    print("=====================")
+
+
+password = "ivan1995"
+personal_data = {
+    'name': "Іван",
+    'surname': None,
+    'dob': "15.03.1995",
+    'email': None,
+    'phone': None
+}
+
+report = analyze_password(password, personal_data)
+pretty_print_report(report)
